@@ -1,4 +1,4 @@
-# Host unit tests for the emporia_vue_utility ZCL decoder.
+# Host unit tests for the emporia_vue_utility meter reading code.
 # Usage: `make -C test` (or `make test`)
 
 CXX ?= g++
@@ -10,8 +10,11 @@ BIN := $(CURDIR)/zcltest
 test: $(BIN)
 	$(BIN)
 
-$(BIN): test_zcl_meter_reading.cpp doctest.h ../esphome/components/emporia_vue_utility/zcl_meter_reading.h
-	$(CXX) $(CXXFLAGS) $(INCLUDES) test_zcl_meter_reading.cpp -o $(BIN)
+SOURCES := test_zcl_meter_reading.cpp test_energy_filter.cpp
+HEADERS := $(addprefix ../esphome/components/emporia_vue_utility/,zcl_meter_reading.h energy_filter.h)
+
+$(BIN): $(SOURCES) doctest.h $(HEADERS)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $(SOURCES) -o $(BIN)
 
 clean:
 	rm -f $(BIN)

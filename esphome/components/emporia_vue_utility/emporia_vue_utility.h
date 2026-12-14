@@ -9,6 +9,7 @@
 #include "esphome/components/uart/uart.h"
 #include "esphome/core/component.h"
 
+#include "energy_filter.h"
 #include "zcl_meter_reading.h"
 
 // If the instant watts being consumed meter reading is outside of these ranges,
@@ -18,19 +19,6 @@
 // should be fine for most people.  (131072 = 0x20000)
 #define WATTS_MIN -131072
 #define WATTS_MAX 131072
-
-// How much the watt-hours consumed value can change between samples.
-// Values that change by more than this over the avg value across the
-// previous 5 samples will be discarded.
-#define MAX_WH_CHANGE 2000
-
-// How many samples to average the watt-hours value over.
-#define MAX_WH_CHANGE_ARY 5
-
-// After this many consecutive rejected readings, assume the meter's cumulative
-// baseline genuinely changed (outage, reboot, or counter rollover) and re-sync
-// the moving-average filter to the current reading instead of ignoring it.
-#define MAX_WH_REJECTS MAX_WH_CHANGE_ARY
 
 // After this many consecutive unscaled (zero Multiplier/Divisor) readings with
 // no usable reading in between, stop silently ignoring them and ask for a bug
@@ -471,22 +459,14 @@ class EmporiaVueUtility : public PollingComponent, public uart::UARTDevice {
   }
 
   float parse_meter_watt_hours_v2(struct MeterReadingV2 *mr) {
-    // Keep the last N watt-hour samples so invalid new samples can be discarded
-    static float history[MAX_WH_CHANGE_ARY];
-    static uint8_t history_pos;
-    static bool not_first_run;
-
     // Counters for deriving consumed and returned separately
     static uint32_t consumed;
     static uint32_t returned;
-
-    float prev_wh;
 
     float watt_hours;
     int32_t watt_hours_raw;
     float wh_diff;
     float history_avg;
-    int8_t x;
 
     watt_hours_raw = endian_swap(mr->watt_hours);
     if ((watt_hours_raw == 4194304)  //  "missing data" message (0x00 40 00 00)
@@ -500,40 +480,12 @@ class EmporiaVueUtility : public PollingComponent, public uart::UARTDevice {
     watt_hours =
         apply_watt_adjustment(watt_hours_raw, meter_multiplier, meter_divisor);
 
-    if (!not_first_run) {
-      // Initialize watt-hour filter on first run
-      for (x = MAX_WH_CHANGE_ARY; x != 0; x--) {
-        history[x - 1] = watt_hours;
-      }
-      not_first_run = 1;
-    }
-
-    // Fetch the previous value from history
-    prev_wh = history[history_pos];
-
-    // Insert a new value into filter array
-    history_pos++;
-    if (history_pos == MAX_WH_CHANGE_ARY) {
-      history_pos = 0;
-    }
-    history[history_pos] = watt_hours;
-
-    history_avg = 0;
-    // Calculate avg watt_hours over previous N samples
-    for (x = MAX_WH_CHANGE_ARY; x != 0; x--) {
-      history_avg += history[x - 1] / MAX_WH_CHANGE_ARY;
-    }
-
-    // Get the difference of current value from avg
-    if (abs(history_avg - watt_hours) > MAX_WH_CHANGE) {
+    if (!v2_filter_.update(watt_hours, wh_diff, history_avg)) {
       ESP_LOGE(TAG, "Unreasonable watt-hours of %f, +%f from moving avg",
                watt_hours, watt_hours - history_avg);
       last_reading_has_error = 1;
       return (watt_hours);
     }
-
-    // Get the difference from previously reported value
-    wh_diff = watt_hours - prev_wh;
 
     if (wh_diff > 0) {  // Energy consumed from grid
       if (consumed > UINT32_MAX - wh_diff) {
@@ -890,6 +842,7 @@ class EmporiaVueUtility : public PollingComponent, public uart::UARTDevice {
   }
 
  private:
+  V2EnergyFilter v2_filter_;
   bool debug_ = false;
   bool polling_enabled_ = true;
   steady_clock::duration update_interval_;
